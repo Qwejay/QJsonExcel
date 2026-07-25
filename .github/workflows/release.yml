@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '手动构建版本号 (例如: 1.0.1)'
+        description: '手动构建版本号 (例如: 3.7.0)'
         required: true
-        default: '1.0.1'
+        default: '3.7.0'
 
 jobs:
   build:
@@ -36,7 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install --upgrade setuptools wheel
           pip install PySide6 pandas openpyxl
-          pip install nuitka ordered-set zstandard
+          pip install pyinstaller
 
       - name: Resolve Version
         id: version
@@ -70,14 +70,12 @@ jobs:
           version = "${{ steps.version.outputs.clean_version }}"
           print(f"Target version to sync: {version}")
 
-          # 自动获取当前目录下的 Python 主文件
           py_files = glob.glob("*.py")
           for filename in py_files:
               with open(filename, 'r', encoding='utf-8') as f:
                   content = f.read()
               
               if '__version__' in content:
-                  # 匹配并替换 __version__ = "x.y.z"
                   new_content = re.sub(
                       r'(__version__\s*=\s*["\'])[^"\']+(["\'])',
                       f'\\g<1>{version}\\g<2>',
@@ -88,20 +86,17 @@ jobs:
                       f.write(new_content)
                   print(f"Successfully synchronized version in {filename}.")
                   
-                  # 记录找到的文件名，供后续 Nuitka 编译使用
                   with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file:
                       env_file.write(f"PY_FILENAME={filename}\n")
                   break
           else:
               print("Warning: No Python file with __version__ found.")
 
-      - name: Build with Nuitka
+      - name: Build with PyInstaller
         run: |
           $version = "${{ steps.version.outputs.clean_version }}"
-          $metadataVersion = "${{ steps.version.outputs.metadata_version }}"
           $pyFile = $env:PY_FILENAME
           
-          # 作为 fallback，如果上面的脚本没有找到文件，则默认取当前目录的第一个 python 文件
           if (-not $pyFile) {
             $pyFile = (Get-ChildItem -Filter *.py | Select-Object -First 1).Name
           }
@@ -111,53 +106,47 @@ jobs:
             exit 1
           }
           
-          $nuitkaParams = @(
-            "-m", "nuitka",
-            "--standalone",
+          $pyiParams = @(
+            "-m", "PyInstaller",
+            "--clean",
+            "--noconfirm",
             "--onefile",
-            "--windows-console-mode=disable",
-            "--enable-plugin=pyside6",
-            "--include-package=PySide6",
-            "--include-package=pandas",
-            "--include-package=openpyxl",
-            "--nofollow-import-to=tkinter",
-            "--remove-output",
-            "--jobs=1",
-            "--lto=yes",
-            "--assume-yes-for-downloads",
-            "--product-name=QJsonExcel",
-            "--product-version=$metadataVersion",
-            "--file-description=通用 JSON 结构化数据提取与表格转换工具",
-            "--copyright=QwejayHuang",
-            "--output-dir=dist"
+            "--windowed",
+            "--name=QJsonExcel_$version",
+            "--distpath=dist"
           )
           
-          # 自适应检测数据文件 logo.svg / icon.ico
+          # 自适应检测数据文件 logo.svg
           if (Test-Path "logo.svg") {
-            $nuitkaParams += "--include-data-files=logo.svg=logo.svg"
+            $pyiParams += "--add-data=logo.svg;."
           }
+          
+          # 自适应检测图标文件 icon.ico
           if (Test-Path "icon.ico") {
-            $nuitkaParams += "--windows-icon-from-ico=icon.ico"
+            $pyiParams += "--icon=icon.ico"
           }
           
-          $nuitkaParams += $pyFile
+          $pyiParams += $pyFile
           
-          python @nuitkaParams
+          python @pyiParams
           
-          # 动态匹配生成的 exe
-          $exeFile = Get-ChildItem -Path dist -Filter *.exe | Select-Object -First 1
-          
-          if ($exeFile) {
-            Rename-Item -Path $exeFile.FullName -NewName "QJsonExcel_$version.exe"
-            Write-Host "成功生成：dist/QJsonExcel_$version.exe"
-            
-            # 将生成的 exe 压缩为 zip 发行包
-            Compress-Archive -Path "dist/QJsonExcel_$version.exe" -DestinationPath "dist/QJsonExcel_$version.zip"
-            Write-Host "成功生成：dist/QJsonExcel_$version.zip"
-          } else {
-            Write-Error "编译失败：未能在 dist 目录下找到生成的 exe 文件"
-            exit 1
+          # 检查并重命名匹配导出的单文件 exe
+          $exePath = "dist/QJsonExcel_$version.exe"
+          if (-not (Test-Path $exePath)) {
+            $exeFile = Get-ChildItem -Path dist -Filter *.exe | Select-Object -First 1
+            if ($exeFile) {
+              Rename-Item -Path $exeFile.FullName -NewName "QJsonExcel_$version.exe"
+            } else {
+              Write-Error "编译失败：未能在 dist 目录下找到生成的 exe 文件"
+              exit 1
+            }
           }
+          
+          Write-Host "成功生成：dist/QJsonExcel_$version.exe"
+          
+          # 压缩为 Zip 发行包
+          Compress-Archive -Path "dist/QJsonExcel_$version.exe" -DestinationPath "dist/QJsonExcel_$version.zip"
+          Write-Host "成功生成：dist/QJsonExcel_$version.zip"
         shell: pwsh
 
       - name: Upload artifact
